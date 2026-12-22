@@ -1,0 +1,74 @@
+name: CI/CD Laravel
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+
+      - name: Install dependency
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Siapkan .env
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+
+      - name: Jalankan test
+        run: php artisan test
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build -t laravel-app:${{ github.sha }} .
+
+      - name: Siapkan APP_KEY
+        run: |
+          ENV_FILE="$HOME/laravel-app.env"
+          if [ ! -f "$ENV_FILE" ]; then
+            echo "APP_KEY=base64:$(openssl rand -base64 32)" > "$ENV_FILE"
+            chmod 600 "$ENV_FILE"
+          fi
+
+      - name: Ganti container
+        run: |
+          docker rm -f laravel-app || true
+          docker run -d \
+            --name laravel-app \
+            --restart unless-stopped \
+            -p 8080:80 \
+            --env-file "$HOME/laravel-app.env" \
+            -e APP_ENV=production \
+            -e APP_DEBUG=false \
+            -e LOG_CHANNEL=stderr \
+            -e SESSION_DRIVER=file \
+            -e CACHE_STORE=file \
+            -e QUEUE_CONNECTION=sync \
+            laravel-app:${{ github.sha }}
+
+      - name: Pastikan aplikasi menjawab
+        run: |
+          for i in $(seq 1 15); do
+            if curl -fsS -o /dev/null http://localhost:8080/; then
+              echo "Deploy berhasil"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs --tail 50 laravel-app
+          exit 1
